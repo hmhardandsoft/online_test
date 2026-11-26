@@ -762,7 +762,9 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
         write_csv(Path(output)/"frames.csv", frames)
         timing.save(output, frames, cfg.refresh_rate, headless=headless)
         print(f"[Online] Results: {output}\n" + json.dumps([
-            dict(method=t["method"], time_accuracy=t["time_accuracy"]) for t in tests]), flush=True)
+            dict(method=t["method"], time_accuracy=t["time_accuracy"],
+                 time_accuracy_excluding_switch_600ms=t["switch_excluded_600ms"]["time_accuracy"])
+            for t in tests]), flush=True)
     return 1 if error else 0
 
 

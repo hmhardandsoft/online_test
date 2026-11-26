@@ -376,7 +376,7 @@ def fit_all_methods(training_bank):
     return models
 
 
-def time_accuracy(cues, predictions, start, stop, cued=True):
+def _full_time_accuracy(cues, predictions, start, stop, cued=True):
     """Integrate piecewise held outputs at actual publication times, not window times."""
     if stop <= start:
         return dict(duration_seconds=0., correct_seconds=None, time_accuracy=None)
@@ -401,3 +401,50 @@ def time_accuracy(cues, predictions, start, stop, cued=True):
         correct += stop-last
     return dict(duration_seconds=stop-start, correct_seconds=correct,
                 time_accuracy=correct/(stop-start))
+
+
+def time_accuracy(cues, predictions, start, stop, cued=True):
+    """Full accuracy plus a post-hoc mask of actual cue switches + 600 ms.
+
+    First cue assignment and repeated labels do not start exclusion intervals.
+    Only switches within this scored test start masks; overlapping masks merge.
+    Prediction publications inside a mask still update the held output.
+    """
+    cues, predictions = list(cues), list(predictions)
+    result = _full_time_accuracy(cues, predictions, start, stop, cued)
+    metric = dict(exclusion_seconds=0.6, switch_count=0,
+                  excluded_seconds=0., excluded_correct_seconds=None,
+                  duration_seconds=max(0., stop-start), correct_seconds=None,
+                  time_accuracy=None)
+    result['switch_excluded_600ms'] = metric
+    if not cued or stop <= start:
+        return result
+    changes = [(float(t), 0, int(label)) for t, label in cues]
+    changes += [(float(t), 1, int(label)) for t, label in predictions]
+    # Sentinel closes the final interval without assigning a new cue/prediction.
+    changes.append((stop, 2, 0))
+    target = prediction = switches = 0
+    last = excluded_until = start
+    retained = correct = 0.
+    for t, kind, label in sorted(changes):
+        if t > stop:
+            break
+        if t > start:
+            dt = max(0., t-max(last, excluded_until))
+            retained += dt
+            if target > 0 and prediction == target:
+                correct += dt
+            last = t
+        if kind == 0:
+            if start <= t < stop and target > 0 and label > 0 and label != target:
+                excluded_until = max(excluded_until, t+0.6)
+                switches += 1
+            target = label
+        elif kind == 1:
+            prediction = label
+    metric.update(switch_count=switches,
+                  excluded_seconds=max(0., result['duration_seconds']-retained),
+                  excluded_correct_seconds=max(0., result['correct_seconds']-correct),
+                  duration_seconds=retained, correct_seconds=correct,
+                  time_accuracy=correct/retained if retained > 0 else None)
+    return result
