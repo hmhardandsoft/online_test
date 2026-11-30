@@ -24,6 +24,7 @@ import joblib
 from threadpoolctl import threadpool_limits
 from util import SharedState
 from timing_diagnostics import TimingDiagnostics
+from pipeline_diagnostics import write_pipeline_report
 from render_trace import RenderTraceContext
 from online_core import (Config, METHODS, WAIT, TRAIN, DRAIN, FIT, CATCHUP, ONLINE, END,
                          WAIT_TEST, WARMUP, FLICKER_STAGES, metadata_columns,
@@ -75,6 +76,7 @@ class OnlineState(SharedState):
         self.failed = mp.Value("b", False)
         self.last_batch = mp.Value("d", 0.)
         self.prediction_time = mp.Value("d", 0.)
+        self.prediction_id = mp.Value("q", 0)
         self.test_id = mp.Value("i", 0)
         self.method_index = mp.Value("i", -1)
 
@@ -184,13 +186,17 @@ def acquisition_worker(share, cfg, output, simulate, device_name):
             # Save the anomalous batch as evidence, but never train/predict across it.
             chunks.append(rows)
             if drops:
-                diagnostics.append(dict(start_sample=sample_count, stop_sample=sample_count+len(raw),
+                diagnostics.append(dict(batch_id=len(diagnostics), stage=int(meta[STAGE]), test_id=int(meta[-1]),
+                                        stimulus_id=int(meta[-3]),
+                                        start_sample=sample_count, stop_sample=sample_count+len(raw),
                                         get_return=returned, snapshot_before=snapshot_before,
                                         snapshot_after=snapshot_after, publish_time=None, drop_events=drops))
                 raise RuntimeError(f"SDK reported {drops} sequence/checksum events after warmup; saved and stopped")
             start = publish_rows(share, rows)
             published = time.perf_counter()
-            diagnostics.append(dict(start_sample=start, stop_sample=start+len(raw), get_return=returned,
+            diagnostics.append(dict(batch_id=len(diagnostics), stage=int(meta[STAGE]), test_id=int(meta[-1]),
+                                    stimulus_id=int(meta[-3]),
+                                    start_sample=start, stop_sample=start+len(raw), get_return=returned,
                                     snapshot_before=snapshot_before, snapshot_after=snapshot_after,
                                     publish_time=published, drop_events=drops))
             sample_count += len(raw)
@@ -245,10 +251,13 @@ def decoder_worker(share, cfg, output, method_order):
                 if len(rows):
                     processed_at = time.perf_counter()
                     epochs = stream.feed(rows[:, :9], rows[:, 9+len(SharedState.STATE_COLUMNS):])
+                    epochs_ready = time.perf_counter()
                     for epoch in epochs:
                         if epoch.training and not bank.frozen:
                             bank.collect(epoch)
                         elif epoch.online and models is not None:
+                            trace = dict(prediction_id=len(predictions)+1, decoder_batch_id=len(diagnostics),
+                                         classification_start=None, classification_end=None)
                             lag = (share.buff_idx.value-epoch.stop)/cfg.fs
                             test_id = epoch.test_id
                             method = method_order[test_id-1] if 1 <= test_id <= len(method_order) else None
@@ -256,12 +265,14 @@ def decoder_worker(share, cfg, output, method_order):
                                        and share.stimulus_id.value == epoch.stimulus_id and method is not None
                                        and share.method_index.value == METHODS.index(method))
                             if lag > cfg.max_prediction_lag_seconds or not current:
-                                predictions.append(dict(edge=epoch.edge+1, edge_sample=epoch.edge_sample,
+                                predictions.append(dict(**trace, edge=epoch.edge+1, edge_sample=epoch.edge_sample,
                                     start=epoch.start, stop=epoch.stop, publication_time=None, prediction=0,
                                     scores=None, lag_seconds=lag, test_id=test_id, method=method,
                                     stimulus_id=epoch.stimulus_id, status="skipped_stale_or_ended"))
                                 continue
+                            trace["classification_start"] = time.perf_counter()
                             label, scores = models[method].predict(epoch.edge, epoch.x)
+                            trace["classification_end"] = time.perf_counter()
                             # Recheck AFTER computation as well; never publish a stale result knowingly.
                             lag = (share.buff_idx.value-epoch.stop)/cfg.fs
                             published = None
@@ -273,15 +284,21 @@ def decoder_worker(share, cfg, output, method_order):
                                     published = time.perf_counter()
                                     share.predict_label.value = label+1
                                     share.prediction_time.value = published
-                            predictions.append(dict(edge=epoch.edge+1, edge_sample=epoch.edge_sample,
+                                    share.prediction_id.value = trace["prediction_id"]
+                            predictions.append(dict(**trace, edge=epoch.edge+1, edge_sample=epoch.edge_sample,
                                 start=epoch.start, stop=epoch.stop, publication_time=published,
                                 prediction=label+1, scores=scores.tolist(), lag_seconds=lag,
                                 test_id=test_id, method=method, stimulus_id=epoch.stimulus_id,
                                 status="published" if published is not None else "skipped_stale_or_ended"))
                     share.read_idx.value = start+len(rows)
                     share.train_ready.value = bank.ready()
-                    diagnostics.append(dict(start=start, stop=start+len(rows),
-                        processing_seconds=time.perf_counter()-processed_at,
+                    processing_end = time.perf_counter()
+                    diagnostics.append(dict(decoder_batch_id=len(diagnostics),
+                        stage=int(rows[-1, 9+len(SharedState.STATE_COLUMNS)+STAGE]),
+                        test_id=int(rows[-1, -1]), stimulus_id=int(rows[-1, -3]),
+                        start=start, stop=start+len(rows), processing_start=processed_at,
+                        epochs_ready=epochs_ready, processing_end=processing_end,
+                        processing_seconds=processing_end-processed_at,
                         backlog_samples=share.buff_idx.value-share.read_idx.value))
                 with share.ring_lock:
                     # One full window beyond the boundary drains centered windows and
@@ -449,6 +466,7 @@ class Schedule:
                 with share.prediction_lock:
                     share.predict_label.value = 0
                     share.prediction_time.value = 0.
+                    share.prediction_id.value = 0
         elif self.stage == WARMUP:
             if (self.test_stimulus_start is not None
                     and now-self.test_stimulus_start >= self.cfg.test_warmup_seconds
@@ -605,7 +623,10 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
             timing.mark('prediction_read_begin')
             with share.prediction_lock:
                 pred = share.predict_label.value if schedule.stage == ONLINE else 0
-            timing.mark('prediction_read_end')
+                pred_id = share.prediction_id.value if schedule.stage == ONLINE else 0
+                pred_time = share.prediction_time.value if pred_id else None
+            prediction_read_end = time.perf_counter()
+            timing.mark('prediction_read_end', prediction_read_end)
             if stim:
                 intensities = (stim._phase_intensities_for_frame(schedule.stimulus_frame)
                                if schedule.stimulus_id else [0.]*cfg.task_m)
@@ -671,6 +692,8 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
                 test_id=schedule.current_test_id(), method=schedule.current_method(),
                 stimulus_id=schedule.stimulus_id, stimulus_frame=schedule.stimulus_frame,
                 displayed_prediction=pred if cfg.feedback else 0,
+                read_prediction_id=pred_id, read_prediction_time=pred_time,
+                prediction_read_end=prediction_read_end, feedback_enabled=int(cfg.feedback),
                 intensity=json.dumps(intensities), decoder_backlog_samples=share.buff_idx.value-share.read_idx.value))
             timing.finish()
             previous_swap, last_stage, previous_segment = swapped, schedule.stage, schedule.segment
@@ -743,7 +766,7 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
             tests.append(item)
         intervals = [f["interval"] for f in frames if f["interval"] is not None]
         training_segments_presented = sum(e["stage"] == "training" for e in events)
-        summary = dict(completed=completed and error is None, error=error, simulated=simulate,
+        summary = dict(pipeline_diagnostics_schema=1, completed=completed and error is None, error=error, simulated=simulate,
                        headless=headless, physical_display_timing_verified=False,
                        model_frozen=bool(share.frozen.value), training_blocks_scheduled=schedule.blocks,
                        training_blocks_used=(training_segments_presented+cfg.task_m-1)//cfg.task_m,
@@ -761,6 +784,12 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
         write_json(Path(output)/"events.json", events)
         write_csv(Path(output)/"frames.csv", frames)
         timing.save(output, frames, cfg.refresh_rate, headless=headless)
+        # Offline only: never modify experimental completion or predictions on report failure.
+        try:
+            write_pipeline_report(output)
+        except Exception as exc:
+            write_json(Path(output)/"pipeline_timing_error.json", dict(error=str(exc)))
+            print(f"[Diagnostics] Pipeline report failed: {exc}", flush=True)
         print(f"[Online] Results: {output}\n" + json.dumps([
             dict(method=t["method"], time_accuracy=t["time_accuracy"],
                  time_accuracy_excluding_switch_600ms=t["switch_excluded_600ms"]["time_accuracy"])
