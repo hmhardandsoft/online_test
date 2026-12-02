@@ -328,6 +328,17 @@ class SSVEPStimulator:
         glColor3f(0.85, 0.85, 0.85)
         self._draw_text_5x7(text, x, y, pixel_size)
 
+    def _draw_waiting_outlines(self):
+        """Static location hints, drawn only alongside the start prompt."""
+        h = self.square_side / 2.0
+        width = min(2.0, h)
+        glColor3f(0.5, 0.5, 0.5)
+        for x, y in self.positions:
+            self._draw_quad(x - h, y - h, x + h, y - h + width)
+            self._draw_quad(x - h, y + h - width, x + h, y + h)
+            self._draw_quad(x - h, y - h + width, x - h + width, y + h - width)
+            self._draw_quad(x + h - width, y - h + width, x + h, y + h - width)
+
     def _draw_target_square(self, center, intensity):
         x, y = center
         h = self.square_side / 2.0
@@ -424,6 +435,7 @@ class SSVEPStimulator:
         while not glfw.window_should_close(self.window) and not self._space_pressed:
             glClear(GL_COLOR_BUFFER_BIT)
             glLoadIdentity()
+            self._draw_waiting_outlines()
             self._draw_centered_text_5x7("PRESS SPACE TO START", pixel_size=3.0)
             glFlush()
             glfw.swap_buffers(self.window)

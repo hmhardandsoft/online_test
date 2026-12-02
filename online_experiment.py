@@ -575,6 +575,7 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
                 if ready:
                     if not train_prompt_visible:
                         stim._space_pressed = False  # Discard any key pressed during connection/warmup.
+                    stim._draw_waiting_outlines()
                     stim._draw_centered_text_5x7("PRESS SPACE TO START", pixel_size=3.)
                 else:
                     stim._space_pressed = False
@@ -792,7 +793,7 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
             print(f"[Diagnostics] Pipeline report failed: {exc}", flush=True)
         print(f"[Online] Results: {output}\n" + json.dumps([
             dict(method=t["method"], time_accuracy=t["time_accuracy"],
-                 time_accuracy_excluding_switch_600ms=t["switch_excluded_600ms"]["time_accuracy"])
+                 time_accuracy_excluding_switch_1s=t["switch_excluded_1s"]["time_accuracy"])
             for t in tests]), flush=True)
     return 1 if error else 0
 
@@ -832,6 +833,7 @@ def draw_frame(stim, graphics, cfg, stage, label, prediction, intensities, timin
             if profile:
                 timing.mark('feedback_end')
     elif stage == WAIT_TEST:
+        stim._draw_waiting_outlines()
         stim._draw_centered_text_5x7("PRESS SPACE TO START", pixel_size=3.)
         if profile:
             timing.mark('prompt_end')

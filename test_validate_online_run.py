@@ -131,18 +131,18 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual((root/"audit"/"switch_events.csv").read_text(encoding="utf-8-sig").count("\n"), 1)
 
     def test_known_timeline_and_mask(self):
-        # Correct: [.5,1) and [1.4,3) = 2.1 s. Mask [1,1.6) removes .2 correct seconds.
+        # Correct: [.5,1) and [1.4,3) = 2.1 s. Mask [1,2) removes .6 correct seconds.
         result = independent_accuracy([(0, 1), (1, 2)], [(.5, 1), (1.4, 2)], 0, 3)
         self.assertAlmostEqual(result["time_accuracy"], .7)
-        masked = result["switch_excluded_600ms"]
-        self.assertAlmostEqual(masked["correct_seconds"], 1.9)
-        self.assertAlmostEqual(masked["duration_seconds"], 2.4)
+        masked = result["switch_excluded_1s"]
+        self.assertAlmostEqual(masked["correct_seconds"], 1.5)
+        self.assertAlmostEqual(masked["duration_seconds"], 2.0)
         self.assertEqual(masked["switch_count"], 1)
 
     def test_mask_overlap_first_cue_and_uncued(self):
         result = independent_accuracy([(0, 1), (.2, 1), (1, 2), (1.2, 1)], [], 0, 1.5)
-        self.assertAlmostEqual(result["switch_excluded_600ms"]["excluded_seconds"], .5)
-        self.assertEqual(result["switch_excluded_600ms"]["switch_count"], 2)
+        self.assertAlmostEqual(result["switch_excluded_1s"]["excluded_seconds"], .5)
+        self.assertEqual(result["switch_excluded_1s"]["switch_count"], 2)
         self.assertIsNone(independent_accuracy([], [], 0, 3, False)["time_accuracy"])
 
     def test_recovery_and_unrecovered(self):
@@ -190,7 +190,7 @@ class ValidationTests(unittest.TestCase):
             make_run(root, task_m=4, refresh_rate=600)
             summary = read_json(root/"summary.json")
             for test in summary["tests"]:
-                test.pop("switch_excluded_600ms", None)
+                test.pop("switch_excluded_1s", None)
             write_json(root/"summary.json", summary)
             with contextlib.redirect_stdout(io.StringIO()):
                 report = validate_run(root, root/"audit")

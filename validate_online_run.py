@@ -90,7 +90,7 @@ def independent_accuracy(cues, predictions, start, stop, cued=True):
     switches = switch_times(cues, start, stop) if cued else []
     masks = []
     for t, _, _ in switches:
-        end = min(stop, t+.6)
+        end = min(stop, t+1.0)
         if masks and t <= masks[-1][1]:
             masks[-1][1] = max(masks[-1][1], end)
         else:
@@ -105,8 +105,8 @@ def independent_accuracy(cues, predictions, start, stop, cued=True):
     return dict(duration_seconds=duration,
                 correct_seconds=correct if cued and duration > 0 else None,
                 time_accuracy=correct/duration if cued and duration > 0 else None,
-                switch_excluded_600ms=dict(
-                    exclusion_seconds=.6, switch_count=len(switches), excluded_seconds=excluded,
+                switch_excluded_1s=dict(
+                    exclusion_seconds=1.0, switch_count=len(switches), excluded_seconds=excluded,
                     excluded_correct_seconds=excluded_correct if cued and duration > 0 else None,
                     duration_seconds=retained,
                     correct_seconds=correct-excluded_correct if cued and duration > 0 else None,
@@ -440,10 +440,10 @@ def validate_run(run, output, *, refit=True, rtol=1e-5, atol=1e-7,
             audit.check("prediction_count", test["prediction_count"] == len(preds), tid)
             result = independent_accuracy(cues, preds, begin, end, cued)
             comparable = dict(result)
-            if "switch_excluded_600ms" not in test:
-                comparable.pop("switch_excluded_600ms")
+            if "switch_excluded_1s" not in test:
+                comparable.pop("switch_excluded_1s")
                 audit.check("legacy_summary_without_mask", False,
-                            f"test {tid}: masked metric computed but absent in saved summary", "warning")
+                            f"test {tid}: 1 s masked metric computed but absent in saved summary", "warning")
             compare_metrics(audit, comparable, test, f"test_{tid}")
             result.update(test_id=tid, method=test["method"], prediction_count=len(preds))
             if cued:

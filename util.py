@@ -42,7 +42,7 @@ class SharedState:
         cue_duration_min: float = 3.0,
         cue_duration_max: float = 5.0,
         min_samples_per_class: int = 10,
-        training_skip_after_cue_ms: float = 500.0,
+        training_skip_after_cue_ms: float = 1000.0,
         update_stride: int = 20,
         fusion_window_edges: int = 1,
         min_decode_interval_ms: float = 0.0,

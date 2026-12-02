@@ -46,7 +46,7 @@ class Config:
     training_blocks: int = 10
     max_extra_blocks: int = 2
     train_cue_seconds: tuple = (3., 5.)
-    skip_seconds: float = .5
+    skip_seconds: float = 1.0
     min_samples: int = 20
     online_mode: str = "cued"
     online_seconds: float = 120.
@@ -404,7 +404,7 @@ def _full_time_accuracy(cues, predictions, start, stop, cued=True):
 
 
 def time_accuracy(cues, predictions, start, stop, cued=True):
-    """Full accuracy plus a post-hoc mask of actual cue switches + 600 ms.
+    """Full accuracy plus a post-hoc mask of actual cue switches + 1 s.
 
     First cue assignment and repeated labels do not start exclusion intervals.
     Only switches within this scored test start masks; overlapping masks merge.
@@ -412,11 +412,11 @@ def time_accuracy(cues, predictions, start, stop, cued=True):
     """
     cues, predictions = list(cues), list(predictions)
     result = _full_time_accuracy(cues, predictions, start, stop, cued)
-    metric = dict(exclusion_seconds=0.6, switch_count=0,
+    metric = dict(exclusion_seconds=1.0, switch_count=0,
                   excluded_seconds=0., excluded_correct_seconds=None,
                   duration_seconds=max(0., stop-start), correct_seconds=None,
                   time_accuracy=None)
-    result['switch_excluded_600ms'] = metric
+    result['switch_excluded_1s'] = metric
     if not cued or stop <= start:
         return result
     changes = [(float(t), 0, int(label)) for t, label in cues]
@@ -437,7 +437,7 @@ def time_accuracy(cues, predictions, start, stop, cued=True):
             last = t
         if kind == 0:
             if start <= t < stop and target > 0 and label > 0 and label != target:
-                excluded_until = max(excluded_until, t+0.6)
+                excluded_until = max(excluded_until, t+1.0)
                 switches += 1
             target = label
         elif kind == 1:
