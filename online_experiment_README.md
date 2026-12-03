@@ -80,3 +80,8 @@ uv run --locked python .\verify_online_runs.py
 应用内绘图诊断与 WPR 系统跟踪分开控制。绘图诊断有额外时钟读取、数组写入、GC/窗口事件回调，以及每 8192 帧一次的缓冲分配；不是零开销。27 列 float64 帧记录约 216 字节/帧，在 600 Hz 下约 7.8 MB/分钟，仅指该数值缓冲，不包含其他日志及保存时临时内存。逐帧记录在内存中，`frame_timing.csv` 和诊断汇总在刺激/采集结束后保存，不逐帧写盘，也不主动增加 GPU 等待。建议正式实验先保留；实际影响需在采集电脑用相同设置重复对照确认，不能仅凭代码保证耗时为零。
 
 普通运行不会自动启动 WPR。此前捕获的逐系统调用详细跟踪开销不能等同于应用内诊断开销；无需在每次正式实验中持续开启 WPR。`--no-timing-diagnostics` 可用于对照，但也会关闭详细绘图分解等定位信息；基础帧记录仍保留。
+
+
+## Cue progress feedback (2026-12-02)
+
+The jumping prediction arrow is replaced with a fixed red cue outline and matching red fill. The gap to the target is 12% of target side length. See [feedback rules, logs and validation](FEEDBACK_PROGRESS_README.md).

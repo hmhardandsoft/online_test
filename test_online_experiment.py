@@ -403,6 +403,7 @@ class OnlineTests(unittest.TestCase):
         from unittest.mock import Mock
         stim = Mock()
         stim.positions = [(0, 0)]*4
+        stim.square_side = 100.
         graphics = Mock()
         for stage in (DRAIN, FIT, CATCHUP):
             draw_frame(stim, graphics, Config(), stage, 0, 0, [0]*4)
@@ -412,7 +413,8 @@ class OnlineTests(unittest.TestCase):
         stim._draw_centered_text_5x7.assert_called_once_with("PRESS SPACE TO START", pixel_size=3.)
         draw_frame(stim, graphics, Config(), WARMUP, 3, 2, [1, 1, 0, 0])
         self.assertEqual(stim._draw_target_square.call_count, 4)
-        stim._draw_cue.assert_called_once_with(3)
+        stim._draw_cue.assert_not_called()
+        self.assertEqual(stim._draw_quad.call_count, 2)  # Outline + dark interior; no fill.
         graphics.glBegin.assert_not_called()  # No prediction marker in warmup.
 
 

@@ -349,7 +349,7 @@ class SSVEPStimulator:
         x, y = self.positions[label - 1]
         h = self.square_side / 2.0
         cue_h = self.square_side * 0.08
-        cue_gap = self.square_side * 0.18
+        cue_gap = self.square_side * 0.12
         glColor3f(1.0, 0.0, 0.0)
         self._draw_quad(
             x - h,

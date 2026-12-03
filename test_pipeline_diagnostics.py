@@ -81,6 +81,21 @@ class PipelineTimingTests(unittest.TestCase):
         self.frames[1]['test_id'] = 2
         self.assertEqual(self.report()['association']['frame_reference_mismatches'], 1)
 
+    def test_progress_feedback_does_not_claim_prediction_label_display(self):
+        self.summary['feedback_mode'] = 'cue_progress_v1'
+        for f in self.frames:
+            f['feedback_mode'] = 'cue_progress_v1'
+            f['displayed_prediction'] = 0
+        r = self.report()
+        self.assertEqual(r['association']['frame_reference_mismatches'], 0)
+        t = r['tests'][0]
+        self.assertIsNone(t['publications_used_in_feedback'])
+        self.assertIsNone(t['publications_not_used_in_feedback'])
+        self.assertEqual(t['first_display_wait_seconds']['count'], 0)
+        self.assertAlmostEqual(t['output_age_at_read_seconds']['p50'], .004)
+        self.frames[1]['test_id'] = 2
+        self.assertEqual(self.report()['association']['frame_reference_mismatches'], 1)
+
     def test_feedback_disabled_and_inputs_unchanged(self):
         self.summary['config']['feedback'] = False
         for f in self.frames:

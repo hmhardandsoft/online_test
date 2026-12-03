@@ -26,6 +26,7 @@ from util import SharedState
 from timing_diagnostics import TimingDiagnostics
 from pipeline_diagnostics import write_pipeline_report
 from render_trace import RenderTraceContext
+from feedback_progress import PredictionEvents, FeedbackProgress, draw_cue_progress
 from online_core import (Config, METHODS, WAIT, TRAIN, DRAIN, FIT, CATCHUP, ONLINE, END,
                          WAIT_TEST, WARMUP, FLICKER_STAGES, metadata_columns,
                          STAGES, LABEL, TRAIN_VALID, STAGE, SEGMENT, VALID, INTENSITY,
@@ -59,6 +60,7 @@ class OnlineState(SharedState):
         self.snapshot_lock = mp.RLock()
         self.ring_lock = mp.RLock()
         self.prediction_lock = mp.RLock()
+        self.feedback_events = PredictionEvents()
         self.stage = mp.Value("i", WAIT)
         self.segment = mp.Value("q", 0)
         self.stimulus_id = mp.Value("q", 0)
@@ -285,6 +287,9 @@ def decoder_worker(share, cfg, output, method_order):
                                     share.predict_label.value = label+1
                                     share.prediction_time.value = published
                                     share.prediction_id.value = trace["prediction_id"]
+                                    if cfg.feedback and cfg.online_mode == "cued":
+                                        share.feedback_events.append(published, label+1, test_id,
+                                                                     epoch.stimulus_id, trace['prediction_id'])
                             predictions.append(dict(**trace, edge=epoch.edge+1, edge_sample=epoch.edge_sample,
                                 start=epoch.start, stop=epoch.stop, publication_time=published,
                                 prediction=label+1, scores=scores.tolist(), lag_seconds=lag,
@@ -525,6 +530,10 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
     if headless and not simulate:
         raise ValueError("--headless is only for synthetic software tests")
     share = OnlineState(cfg)
+    feedback = FeedbackProgress()
+    feedback_cursor = 0
+    feedback_stats = dict(snapshot_misses=0, lost_events=0)
+    cached_prediction = (0, 0, None, 0, 0)
     workers, frames, events = [], [], []
     stim = graphics = glfw = None
     completed, error = False, None
@@ -622,16 +631,39 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
             label, duration = schedule.cue()
             schedule.next_stimulus_frame()
             timing.mark('prediction_read_begin')
-            with share.prediction_lock:
-                pred = share.predict_label.value if schedule.stage == ONLINE else 0
-                pred_id = share.prediction_id.value if schedule.stage == ONLINE else 0
-                pred_time = share.prediction_time.value if pred_id else None
+            feedback_snapshot_start = time.perf_counter()
+            feedback_snapshot_acquired = share.prediction_lock.acquire(False)
+            if feedback_snapshot_acquired:
+                try:
+                    published_events, feedback_cursor, lost = share.feedback_events.read_since(feedback_cursor)
+                    cached_prediction = (share.predict_label.value, share.prediction_id.value,
+                        share.prediction_time.value, share.test_id.value, share.stimulus_id.value)
+                    feedback_watermark = time.perf_counter()
+                finally:
+                    share.prediction_lock.release()
+                feedback_stats['lost_events'] += lost
+            else:
+                published_events, feedback_watermark, lost = [], None, 0
+                feedback_stats['snapshot_misses'] += 1
+            feedback_snapshot_seconds = time.perf_counter()-feedback_snapshot_start
+            pred, pred_id, pred_time, cached_test, cached_stimulus = cached_prediction
+            if (schedule.stage != ONLINE or cached_test != schedule.current_test_id()
+                    or cached_stimulus != schedule.stimulus_id):
+                pred, pred_id, pred_time = 0, 0, None
             prediction_read_end = time.perf_counter()
             timing.mark('prediction_read_end', prediction_read_end)
+            feedback_compute_start = time.perf_counter()
+            if feedback_watermark is not None:
+                feedback.consume(published_events, feedback_watermark, lost)
+            feedback_visible = bool(cfg.feedback and cfg.online_mode == 'cued' and schedule.stage == ONLINE)
+            feedback_view = feedback.view(schedule.current_test_id(), schedule.segment)
+            feedback_compute_seconds = time.perf_counter()-feedback_compute_start
+            feedback_draw_seconds = 0.
             if stim:
                 intensities = (stim._phase_intensities_for_frame(schedule.stimulus_frame)
                                if schedule.stimulus_id else [0.]*cfg.task_m)
-                draw_frame(stim, graphics, cfg, schedule.stage, label, pred, intensities, timing)
+                feedback_draw_seconds = draw_frame(stim, graphics, cfg, schedule.stage,
+                    label, pred, intensities, timing, feedback_view['ratio'])
                 swap_before = time.perf_counter()
                 glfw.swap_buffers(stim.window)
                 swapped = time.perf_counter()
@@ -661,6 +693,14 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
             if schedule.stage == ONLINE and schedule.online_start is None:
                 schedule.online_start = swapped
                 schedule.test_records[schedule.test_index]["online_start"] = swapped
+            feedback_spec = None
+            if feedback_visible:
+                feedback_spec = dict(test_id=schedule.current_test_id(), segment=schedule.segment,
+                    stimulus_id=schedule.stimulus_id, target=label, planned_seconds=duration,
+                    method=schedule.current_method())
+                if cfg.online_stop_mode == 'time':
+                    feedback_spec['test_deadline'] = schedule.online_start+cfg.online_seconds
+            feedback.presentation(swapped, feedback_spec)
             if schedule.stage == WARMUP and schedule.test_stimulus_start is None:
                 schedule.test_stimulus_start = swapped
                 schedule.test_records[schedule.test_index]["stimulus_start"] = swapped
@@ -692,7 +732,17 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
                 stage=STAGES[schedule.stage], segment=schedule.segment, cue=label,
                 test_id=schedule.current_test_id(), method=schedule.current_method(),
                 stimulus_id=schedule.stimulus_id, stimulus_frame=schedule.stimulus_frame,
-                displayed_prediction=pred if cfg.feedback else 0,
+                displayed_prediction=0, feedback_mode='cue_progress_v1',
+                feedback_segment_id=schedule.segment if feedback_visible else 0,
+                feedback_ratio=feedback_view['ratio'] if feedback_visible else None,
+                feedback_valid=int(feedback_visible and feedback_view['valid']),
+                feedback_asof_time=feedback_view['asof'] if feedback_visible else None,
+                feedback_correct_seconds=feedback_view['correct_seconds'] if feedback_visible else None,
+                feedback_budget_seconds=feedback_view['budget_seconds'] if feedback_visible else None,
+                feedback_last_prediction_id=feedback_view['last_prediction_id'] if feedback_visible else 0,
+                feedback_snapshot_seconds=feedback_snapshot_seconds,
+                feedback_snapshot_acquired=int(feedback_snapshot_acquired),
+                feedback_compute_seconds=feedback_compute_seconds, feedback_draw_seconds=feedback_draw_seconds,
                 read_prediction_id=pred_id, read_prediction_time=pred_time,
                 prediction_read_end=prediction_read_end, feedback_enabled=int(cfg.feedback),
                 intensity=json.dumps(intensities), decoder_backlog_samples=share.buff_idx.value-share.read_idx.value))
@@ -717,6 +767,7 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
             except Exception:
                 pass
         online_end = time.perf_counter()
+        feedback.presentation(online_end, None)
         if (schedule.test_index < len(schedule.test_records)
                 and schedule.test_records[schedule.test_index]["online_start"] is not None
                 and schedule.test_records[schedule.test_index]["online_end"] is None):
@@ -749,6 +800,20 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
             glfw.terminate()
         prediction_file = Path(output)/"predictions.json"
         predictions = json.loads(prediction_file.read_text(encoding="utf-8")) if prediction_file.exists() else []
+        # Workers are stopped: drain final events without adding a draw-thread wait.
+        final_events, feedback_cursor, lost = share.feedback_events.read_since(feedback_cursor)
+        feedback_stats['lost_events'] += lost
+        feedback.consume(final_events, time.perf_counter(), lost)
+        write_json(Path(output)/'feedback_segments.json', feedback.segments)
+        feedback_stats.update(schema_version=1, mode='cue_progress_v1',
+            invalid_reason=feedback.invalid_reason, published_events_read=feedback_cursor,
+            segment_count=len(feedback.segments), simulated=simulate,
+            description='Correct held-publication time / fixed planned scored duration; budget capped at test deadline; no switch exclusion.')
+        for field in ('feedback_snapshot_seconds', 'feedback_compute_seconds', 'feedback_draw_seconds'):
+            values = [f[field] for f in frames]
+            feedback_stats[field] = dict(p95=float(np.percentile(values, 95)) if values else None,
+                                         maximum=max(values, default=None))
+        write_json(Path(output)/'feedback_summary.json', feedback_stats)
         tests = []
         for record in schedule.test_records:
             item = dict(record)
@@ -767,7 +832,8 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
             tests.append(item)
         intervals = [f["interval"] for f in frames if f["interval"] is not None]
         training_segments_presented = sum(e["stage"] == "training" for e in events)
-        summary = dict(pipeline_diagnostics_schema=1, completed=completed and error is None, error=error, simulated=simulate,
+        summary = dict(feedback_schema_version=1, feedback_mode='cue_progress_v1',
+                       pipeline_diagnostics_schema=1, completed=completed and error is None, error=error, simulated=simulate,
                        headless=headless, physical_display_timing_verified=False,
                        model_frozen=bool(share.frozen.value), training_blocks_scheduled=schedule.blocks,
                        training_blocks_used=(training_segments_presented+cfg.task_m-1)//cfg.task_m,
@@ -784,6 +850,11 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
         write_json(Path(output)/"summary.json", summary)
         write_json(Path(output)/"events.json", events)
         write_csv(Path(output)/"frames.csv", frames)
+        try:
+            from verify_feedback_run import verify
+            verify(output)
+        except Exception as exc:
+            write_json(Path(output)/'feedback_validation_error.json', dict(error=str(exc)))
         timing.save(output, frames, cfg.refresh_rate, headless=headless)
         # Offline only: never modify experimental completion or predictions on report failure.
         try:
@@ -798,18 +869,8 @@ def run_live(cfg, output, simulate=False, headless=False, device_name=None):
     return 1 if error else 0
 
 
-def draw_prediction(stim, graphics, label):
-    x, y = stim.positions[label-1]
-    width, base_y = stim.square_side*.28, y+stim.square_side*.78
-    graphics.glColor3f(0., 1., 0.)
-    graphics.glBegin(graphics.GL_TRIANGLES)
-    graphics.glVertex2f(x-width/2, base_y)
-    graphics.glVertex2f(x+width/2, base_y)
-    graphics.glVertex2f(x, base_y-stim.square_side*.22)
-    graphics.glEnd()
-
-
-def draw_frame(stim, graphics, cfg, stage, label, prediction, intensities, timing=None):
+def draw_frame(stim, graphics, cfg, stage, label, prediction, intensities, timing=None, feedback_ratio=0.):
+    feedback_draw_seconds = 0.
     profile = timing is not None and timing.enabled
     if profile:
         timing.begin_draw()
@@ -825,13 +886,14 @@ def draw_frame(stim, graphics, cfg, stage, label, prediction, intensities, timin
             if profile:
                 timing.mark(('target_1_end', 'target_2_end', 'target_3_end', 'target_4_end')[target])
         if label:
-            stim._draw_cue(label)
+            if cfg.feedback and cfg.online_mode == 'cued':
+                feedback_draw_start = time.perf_counter()
+                draw_cue_progress(stim, graphics, label, feedback_ratio if stage == ONLINE else 0.)
+                feedback_draw_seconds = time.perf_counter()-feedback_draw_start
+            else:
+                stim._draw_cue(label)
             if profile:
                 timing.mark('cue_end')
-        if stage == ONLINE and cfg.feedback and prediction:
-            draw_prediction(stim, graphics, prediction)
-            if profile:
-                timing.mark('feedback_end')
     elif stage == WAIT_TEST:
         stim._draw_waiting_outlines()
         stim._draw_centered_text_5x7("PRESS SPACE TO START", pixel_size=3.)
@@ -842,6 +904,7 @@ def draw_frame(stim, graphics, cfg, stage, label, prediction, intensities, timin
     graphics.glFlush()
     if profile:
         timing.mark('flush_end')
+    return feedback_draw_seconds
 
 
 def run_replay(cfg, output, eeg_path, state_path, train_segments):

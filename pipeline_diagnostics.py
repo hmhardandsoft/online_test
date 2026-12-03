@@ -115,10 +115,11 @@ def summarize(summary, batches, decoder_batches, predictions, frames):
         p = by_id.get(int(pid))
         if (p is None or p.get('publication_time') is None or int(f['test_id']) != p['test_id']
                 or number(f, 'read_prediction_time') != p['publication_time']
-                or (number(f, 'feedback_enabled') == 1 and int(f['displayed_prediction']) != p['prediction'])):
+                or (f.get('feedback_mode', 'prediction_label') != 'cue_progress_v1'
+                    and number(f, 'feedback_enabled') == 1 and int(f['displayed_prediction']) != p['prediction'])):
             report['association']['frame_reference_mismatches'] += 1
             continue
-        if number(f, 'feedback_enabled') == 1:
+        if number(f, 'feedback_enabled') == 1 and f.get('feedback_mode', 'prediction_label') != 'cue_progress_v1':
             first_display.setdefault(int(pid), float(f['swap_after']))
 
     for test in summary.get('tests', []):
@@ -158,12 +159,14 @@ def summarize(summary, batches, decoder_batches, predictions, frames):
             output_age_at_read_seconds=stats(ages),
             frames_before_first_prediction=sum(number(f, 'read_prediction_id') == 0 for f in ff) if frames_linked else None,
             feedback_enabled=cfg.get('feedback', True),
-            publications_used_in_feedback=len(display_waits) if linked else None,
-            publications_not_used_in_feedback=len(published)-len(display_waits) if linked else None,
+            publications_used_in_feedback=len(display_waits) if linked and summary.get('feedback_mode') != 'cue_progress_v1' else None,
+            publications_not_used_in_feedback=len(published)-len(display_waits) if linked and summary.get('feedback_mode') != 'cue_progress_v1' else None,
             first_display_wait_seconds=stats(display_waits),
             frame_interval_seconds=stats(dt), long_frame_intervals=sum(d > 1.5/cfg['refresh_rate'] for d in dt)))
     if any('batch_id' not in b or 'stage' not in b for b in batches):
         report['observations'].append('Legacy acquisition log: stage grouping/explicit batch IDs unavailable.')
+    if summary.get('feedback_mode') == 'cue_progress_v1':
+        report['observations'].append('Correct-time progress feedback: prediction labels are not displayed. First-label-display latency is not applicable; inspect feedback_summary.json and per-frame feedback fields.')
     if any('prediction_id' not in p for p in predictions) or any('read_prediction_id' not in f for f in frames):
         report['observations'].append('Legacy prediction/frame logs: exact prediction-to-frame association unavailable; not inferred from label equality.')
     if any('classification_start' not in p for p in predictions):

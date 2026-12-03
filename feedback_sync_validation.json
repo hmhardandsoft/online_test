@@ -1,0 +1,61 @@
+{
+  "date": "2026-12-02",
+  "phase_tests_passed": 43,
+  "frequency_tests_passed": 30,
+  "phase_smoke_completed": true,
+  "phase_smoke_error": null,
+  "phase_smoke_methods": [
+    "Aug_FB_eTRCA",
+    "Aug_FB_LDA",
+    "Aug_FB_TRCA"
+  ],
+  "smoke_directory": "D:\\experiment\\0710\\feedback_phase_sync\\smoke_m4_time",
+  "physical_display_timing_verified": false,
+  "outline_rgb": [
+    1,
+    0,
+    0
+  ],
+  "fill_rgb": [
+    1,
+    0,
+    0
+  ],
+  "cue_gap_ratio": 0.12,
+  "feedback_module_sha256": "23ecb68df895e168f2de82e9972837aea99bb56d83a7ab51835c334d2f6b56fa",
+  "phase_core_unchanged": true,
+  "feedback_validation": {
+    "schema_version": 1,
+    "checked_frames": 1798,
+    "unscored_or_invalid_frames": 6,
+    "invalid_segments": 0,
+    "verification_complete": true,
+    "frame_mismatches": [],
+    "segment_mismatches": [],
+    "passed": true,
+    "basis": "Independent held-label integration of predictions.json; excludes no switch interval."
+  },
+  "feedback_summary": {
+    "snapshot_misses": 1,
+    "lost_events": 0,
+    "schema_version": 1,
+    "mode": "cue_progress_v1",
+    "invalid_reason": null,
+    "published_events_read": 595,
+    "segment_count": 6,
+    "simulated": true,
+    "description": "Correct held-publication time / fixed planned scored duration; budget capped at test deadline; no switch exclusion.",
+    "feedback_snapshot_seconds": {
+      "p95": 3.090000245720148e-05,
+      "maximum": 8.440000237897038e-05
+    },
+    "feedback_compute_seconds": {
+      "p95": 1.2599980982486158e-05,
+      "maximum": 8.659999002702534e-05
+    },
+    "feedback_draw_seconds": {
+      "p95": 0.0,
+      "maximum": 0.0
+    }
+  }
+}
